@@ -1,0 +1,108 @@
+services:
+  write_db:
+    image: postgres:16-alpine
+    container_name: analytics_write_db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: write_db
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d write_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - write_db_data:/var/lib/postgresql/data
+
+  read_db:
+    image: postgres:16-alpine
+    container_name: analytics_read_db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: read_db
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d read_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - read_db_data:/var/lib/postgresql/data
+
+  broker:
+    image: rabbitmq:3.12-management-alpine
+    container_name: analytics_broker
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics status"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  command-service:
+    build:
+      context: ./command-service
+    container_name: analytics_command_service
+    ports:
+      - "8080:8080"
+    environment:
+      - DATABASE_URL=postgresql://postgres:postgres@write_db:5432/write_db
+      - BROKER_URL=amqp://guest:guest@broker:5672
+      - PORT=8080
+    depends_on:
+      write_db:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('http').get('http://localhost:8080/health', res => process.exit(res.statusCode===200?0:1)).on('error', () => process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  query-service:
+    build:
+      context: ./query-service
+    container_name: analytics_query_service
+    ports:
+      - "8081:8081"
+    environment:
+      - READ_DATABASE_URL=postgresql://postgres:postgres@read_db:5432/read_db
+      - PORT=8081
+    depends_on:
+      read_db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('http').get('http://localhost:8081/health', res => process.exit(res.statusCode===200?0:1)).on('error', () => process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  consumer-service:
+    build:
+      context: ./consumer-service
+    container_name: analytics_consumer_service
+    environment:
+      - READ_DATABASE_URL=postgresql://postgres:postgres@read_db:5432/read_db
+      - BROKER_URL=amqp://guest:guest@broker:5672
+      - PORT=8082
+    depends_on:
+      read_db:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('http').get('http://localhost:8082/health', res => process.exit(res.statusCode===200?0:1)).on('error', () => process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  write_db_data:
+  read_db_data:
